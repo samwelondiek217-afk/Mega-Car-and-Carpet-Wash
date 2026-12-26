@@ -16,7 +16,7 @@ HOST = "0.0.0.0"
 PORT = int(os.environ.get("PORT", "8000"))
 DATABASE = Path(__file__).with_name("bookings.db")
 CAR_PRICES = {"vacuum": 550, "ordinary": 350}
-CARPET_PRICE = 1200
+CARPET_RATE = 1200
 
 
 PAGE = """<!doctype html>
@@ -145,6 +145,7 @@ PAGE = """<!doctype html>
     .price-card .tag { color: var(--green); font-size: .77rem; font-weight: 800; text-transform: uppercase; }
     .price-card h3 { margin: 11px 0 2px; font-size: 1.12rem; }
     .price { margin: 0; font-size: 1.65rem; font-weight: 850; letter-spacing: -.04em; }
+    .price-unit { font-size: .9rem; font-weight: 650; letter-spacing: 0; }
     .price-note { margin: 7px 0 0; color: var(--muted); font-size: .87rem; }
     .booking-layout { display: grid; grid-template-columns: .9fr 1.1fr; gap: 60px; align-items: start; }
     .booking-copy { position: sticky; top: 24px; }
@@ -254,8 +255,8 @@ PAGE = """<!doctype html>
         <article class="price-card">
           <div class="tag">Carpet wash</div>
           <h3>Over 20 kg</h3>
-          <p class="price">KSh 1,200</p>
-          <p class="price-note">Flat price for carpet orders above 20 kg. Please contact us for 20 kg or less.</p>
+          <p class="price">KSh 1,200 <span class="price-unit">/ kg above 20 kg</span></p>
+          <p class="price-note">Only kilograms above 20 kg are charged. Please contact us for 20 kg or less.</p>
         </article>
       </div>
     </section>
@@ -290,13 +291,14 @@ PAGE = """<!doctype html>
               <option value="">Choose a service</option>
               <option value="vacuum">Car — Vacuum wash (KSh 550)</option>
               <option value="ordinary">Car — Ordinary wash (KSh 350)</option>
-              <option value="carpet">Carpet wash (KSh 1,200 flat, over 20 kg)</option>
+              <option value="carpet">Carpet wash (KSh 1,200/kg above 20 kg)</option>
             </select>
           </div>
           <div class="field" id="weight-field" hidden>
             <label for="weight">Carpet weight (kg)</label>
             <input id="weight" name="weight" type="number" min="20.01" step="0.01" inputmode="decimal">
-            <p class="help">Carpet bookings are available here for over 20 kg. For 20 kg or less, please contact us.</p>
+            <p class="help">KSh 1,200 per kg applies only to weight above 20 kg. For 20 kg or less, please contact us.</p>
+            <p class="help" id="carpet-price-preview" aria-live="polite"></p>
           </div>
           <div class="form-row">
             <div class="field">
@@ -321,6 +323,7 @@ PAGE = """<!doctype html>
     const service = document.getElementById("service");
     const weightField = document.getElementById("weight-field");
     const weight = document.getElementById("weight");
+    const carpetPricePreview = document.getElementById("carpet-price-preview");
     const notice = document.getElementById("carpet-notice");
     const submitButton = document.getElementById("submit-button");
     const dateInput = document.getElementById("booking-date");
@@ -333,11 +336,15 @@ PAGE = """<!doctype html>
       weightField.hidden = !isCarpet;
       weight.required = isCarpet;
       notice.classList.remove("show");
+      carpetPricePreview.textContent = "";
       submitButton.disabled = false;
       if (isCarpet && weight.value && Number(weight.value) <= 20) {
         notice.textContent = "For carpet orders of 20 kg or less, please contact us to arrange pricing.";
         notice.classList.add("show");
         submitButton.disabled = true;
+      } else if (isCarpet && weight.value && Number.isFinite(Number(weight.value))) {
+        const estimate = Math.round((Number(weight.value) - 20) * 1200);
+        carpetPricePreview.textContent = `Estimated price: KSh ${estimate.toLocaleString("en-KE")}`;
       }
     }
     service.addEventListener("change", updateServiceFields);
@@ -460,8 +467,14 @@ class BookingHandler(BaseHTTPRequestHandler):
                 weight = Decimal(weight_text)
             except (InvalidOperation, ValueError):
                 error = "Please enter the carpet weight in kilograms."
-            if error is None and (not weight.is_finite() or weight <= 20):
+            if error is None and (
+                not weight.is_finite()
+                or weight <= 20
+                or weight.as_tuple().exponent < -2
+            ):
                 error = "Carpet booking requests through this form require a weight over 20 kg. Please contact us for 20 kg or less."
+                if weight.is_finite() and weight > 20 and weight.as_tuple().exponent < -2:
+                    error = "Please enter carpet weight to no more than two decimal places."
         try:
             requested_date = date.fromisoformat(booking_date)
             requested_time = time.fromisoformat(booking_time)
@@ -481,7 +494,11 @@ class BookingHandler(BaseHTTPRequestHandler):
             self.send_html(page, status=400)
             return
 
-        price = CAR_PRICES[service] if service in CAR_PRICES else CARPET_PRICE
+        price = (
+            CAR_PRICES[service]
+            if service in CAR_PRICES
+            else int((weight - Decimal("20")) * CARPET_RATE)
+        )
         service_name = {
             "vacuum": "Car — Vacuum wash",
             "ordinary": "Car — Ordinary wash",
@@ -530,7 +547,7 @@ class BookingHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     initialize_database()
-    print(f"FreshFold booking site listening at http://localhost:{PORT}")
+    print(f"FreshFold booking site listening on port {PORT}")
     print("Public Internet access requires deployment to a hosting provider.")
     ThreadingHTTPServer((HOST, PORT), BookingHandler).serve_forever()
     
